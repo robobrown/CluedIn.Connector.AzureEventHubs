@@ -245,6 +245,26 @@ namespace CluedIn.Connector.AzureEventHub.Connector
             {
                 var configuration = new AzureEventHubConnectorJobData(config.ToDictionary(x => x.Key, x => x.Value));
 
+                // The event hub name is optional. Left blank, each stream publishes to the hub named
+                // by its own container name, so there is no single hub to probe here - validate the
+                // connection string instead. The platform still validates each stream's container
+                // name against this namespace, so the hub is checked either way.
+                if (string.IsNullOrWhiteSpace(configuration.Name))
+                {
+                    var properties = EventHubsConnectionStringProperties.Parse(configuration.ConnectionString);
+
+                    if (!string.IsNullOrWhiteSpace(properties.EventHubName))
+                    {
+                        // An EntityPath here would collide with the per-stream hub name, which is the
+                        // "specified as part of the connection string or as a separate value, but not
+                        // both" failure - reported up front rather than on the first send.
+                        return new ConnectionVerificationResult(false,
+                            "Invalid connection string: it specifies an Event Hub (EntityPath). Remove it to publish each stream to its own event hub, or set the Event Hub Name to publish every stream to one hub.");
+                    }
+
+                    return new ConnectionVerificationResult(true);
+                }
+
                 await using (var client = new EventHubProducerClient(configuration.ConnectionString, configuration.Name))
                 {
                     //this is to validate if it has a valid 'Event Hub Name'
@@ -273,6 +293,9 @@ namespace CluedIn.Connector.AzureEventHub.Connector
         public override async Task<SaveResult> StoreData(ExecutionContext executionContext, IReadOnlyStreamModel streamModel, IReadOnlyConnectorEntityData connectorEntityData)
         {
             var providerDefinitionId = streamModel.ConnectorProviderDefinitionId!.Value;
+
+            // Resolved before the message is built: RoutingKey is stamped on the envelope below.
+            var configurations = await GetStreamConfiguration(executionContext, streamModel);
 
             // matching output format of previous version of the connector
             var data = connectorEntityData.Properties.ToDictionary(x => x.Name, x => x.Value);
@@ -315,11 +338,24 @@ namespace CluedIn.Connector.AzureEventHub.Connector
                     { "Data", data }
                 };
 
+                // On the envelope, not inside Data: a Removed event's Data holds only Id and an empty
+                // Codes, so a consumer routing deletes needs this outside it. Omitted entirely when
+                // unset, so existing consumers see no change.
+                if (!string.IsNullOrWhiteSpace(configurations.RoutingKey))
+                {
+                    dataWrapper.Add("RoutingKey", configurations.RoutingKey);
+                }
+
                 data = dataWrapper;
             }
             else
             {
                 data.Add("ChangeType", connectorEntityData.ChangeType.ToString());
+
+                if (!string.IsNullOrWhiteSpace(configurations.RoutingKey))
+                {
+                    data["RoutingKey"] = configurations.RoutingKey;
+                }
             }
 
             var eventData = new EventData(Encoding.UTF8.GetBytes(JsonUtility.Serialize(data,
@@ -329,12 +365,6 @@ namespace CluedIn.Connector.AzureEventHub.Connector
                     TypeNameHandling = TypeNameHandling.None, // don't want to expose our internal class names
                 }))
             );
-
-            var config = await GetAuthenticationDetails(executionContext, providerDefinitionId);
-            var configuration = config.Authentication.ToDictionary(x => x.Key, x => x.Value);
-            if (streamModel.ConnectorProperties != null)
-                configuration.AddRange(streamModel.ConnectorProperties);
-            var configurations = new AzureEventHubConnectorJobData(configuration);
 
             try
             {
@@ -371,6 +401,41 @@ namespace CluedIn.Connector.AzureEventHub.Connector
         public virtual async Task<IConnectorConnectionV2> GetAuthenticationDetails(ExecutionContext executionContext, Guid providerDefinitionId)
         {
             return await AuthenticationDetailsHelper.GetAuthenticationDetails(executionContext, providerDefinitionId);
+        }
+
+        /// <summary>
+        /// The export target's configuration with the stream's own properties overlaid, and the event
+        /// hub name defaulted to the stream's container name when the export target leaves it blank.
+        /// </summary>
+        /// <remarks>
+        /// This mirrors the Azure Service Bus connector, whose export target holds only a connection
+        /// string and whose destination queue comes from the stream's container name. Until now this
+        /// connector required the hub on the export target and ignored the container name entirely,
+        /// even though the platform validates that container name as a real event hub.
+        ///
+        /// Name flows into both the producer-client cache key and <see
+        /// cref="AzureEventHubConnectorJobData"/>'s Equals/GetHashCode - which is the PartitionedBuffer
+        /// partition key - so streams that resolve to different hubs get their own client and their
+        /// own buffer without any further change.
+        /// </remarks>
+        public virtual async Task<AzureEventHubConnectorJobData> GetStreamConfiguration(ExecutionContext executionContext, IReadOnlyStreamModel streamModel)
+        {
+            var config = await GetAuthenticationDetails(executionContext, streamModel.ConnectorProviderDefinitionId!.Value);
+            var configuration = config.Authentication.ToDictionary(x => x.Key, x => x.Value);
+
+            if (streamModel.ConnectorProperties != null)
+            {
+                configuration.AddRange(streamModel.ConnectorProperties);
+            }
+
+            var jobData = new AzureEventHubConnectorJobData(configuration);
+
+            if (string.IsNullOrWhiteSpace(jobData.Name))
+            {
+                jobData.Name = streamModel.ContainerName;
+            }
+
+            return jobData;
         }
     }
 }

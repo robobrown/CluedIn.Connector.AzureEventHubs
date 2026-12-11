@@ -13,6 +13,7 @@ namespace CluedIn.Connector.AzureEventHub
             public const string Name = "name";
             public const string CombineMessages = "combineMessages";
             public const string BatchSize = "batchSize";
+            public const string RoutingKey = "routingKey";
         }
 
         // Some Event Hub tiers cap message size at 1 MB; this leaves headroom for the JSON wrapper/encoding overhead.
@@ -68,8 +69,13 @@ namespace CluedIn.Connector.AzureEventHub
                 {
                     Name = KeyName.Name,
                     DisplayName = "Event Hub Name",
+                    // Optional: when left blank each stream publishes to the event hub named by its
+                    // own container name, which is how the Azure Service Bus connector already works
+                    // (its export target holds only the connection string; the queue comes from the
+                    // stream). Set it here to send every stream bound to this export target to one hub.
+                    Help = "Optional. Leave blank to publish each stream to the event hub named by its container name. Set a value to send every stream on this export target to that one hub.",
                     Type = "input",
-                    IsRequired = true,
+                    IsRequired = false,
                     ValidationRules = new List<Dictionary<string, string>>()
                     {
                         new() {
@@ -100,6 +106,18 @@ namespace CluedIn.Connector.AzureEventHub
                 DisplayName = "Combine multiple records into a single Event Hub message",
                 Help = "When enabled, records are combined into a single message wrapped as {\"count\": N, \"messages\": [...]} instead of being sent individually - make sure your downstream consumer can parse this format.",
                 Type = "checkbox",
+                IsRequired = false,
+            },
+            new Control
+            {
+                Name = KeyName.RoutingKey,
+                DisplayName = "Routing key",
+                // A Removed event carries only { Id, Codes: [] } - no EntityType, and no discriminator
+                // in the Event Hubs message properties either - so a consumer reading a hub shared by
+                // several streams cannot tell which entity type a delete belongs to. Stamping the
+                // stream's routing key on every message gives it one.
+                Help = "Optional. Stamped on every message as \"RoutingKey\", including deletes, so a consumer reading a shared event hub can tell which stream a message came from. Deletes carry no EntityType, so without this they cannot be routed.",
+                Type = "input",
                 IsRequired = false,
             },
             new Control

@@ -14,7 +14,11 @@ namespace CluedIn.Connector.AzureEventHub
             }
 
             ConnectionString = GetValue<string>(configuration, AzureEventHubConstants.KeyName.ConnectionString);
-            Name = GetValue<string>(configuration, AzureEventHubConstants.KeyName.Name);
+            // Name is optional (see AzureEventHubConstants): when it is absent the connector falls
+            // back to the stream's container name, so this must tolerate a missing key rather than
+            // relying on the base GetValue<T>.
+            Name = GetString(configuration, AzureEventHubConstants.KeyName.Name);
+            RoutingKey = GetString(configuration, AzureEventHubConstants.KeyName.RoutingKey);
             CombineMessages = GetBool(configuration, AzureEventHubConstants.KeyName.CombineMessages, false);
 
             // Clamped to DefaultFlushSize, the buffer's ceiling (a single flush can never exceed it, though it
@@ -30,6 +34,13 @@ namespace CluedIn.Connector.AzureEventHub
 
         public string Name { get; set; }
 
+        /// <summary>
+        /// Optional per-stream value stamped on every outgoing message as "RoutingKey", so a consumer
+        /// reading an event hub shared by several streams can tell which stream a message came from.
+        /// Deletes carry no EntityType, so without this they cannot be routed.
+        /// </summary>
+        public string RoutingKey { get; set; }
+
         public bool CombineMessages { get; set; }
 
         public int BatchSize { get; set; }
@@ -40,6 +51,19 @@ namespace CluedIn.Connector.AzureEventHub
         private static bool TryGetRawConfigValue(IDictionary<string, object> configuration, string key, out object raw)
         {
             return configuration.TryGetValue(key, out raw) && raw != null;
+        }
+
+        // Null for a missing, null or blank value, so an optional field left empty in the UI behaves
+        // the same as one that was never posted at all.
+        private static string GetString(IDictionary<string, object> configuration, string key)
+        {
+            if (!TryGetRawConfigValue(configuration, key, out var raw))
+            {
+                return null;
+            }
+
+            var value = raw.ToString();
+            return string.IsNullOrWhiteSpace(value) ? null : value;
         }
 
         private static bool GetBool(IDictionary<string, object> configuration, string key, bool defaultValue)
@@ -76,6 +100,7 @@ namespace CluedIn.Connector.AzureEventHub
         {
             return ConnectionString == other.ConnectionString
                 && Name == other.Name
+                && RoutingKey == other.RoutingKey
                 && CombineMessages == other.CombineMessages
                 && BatchSize == other.BatchSize;
         }
@@ -102,7 +127,7 @@ namespace CluedIn.Connector.AzureEventHub
 
         public override int GetHashCode()
         {
-            return HashCode.Combine(ConnectionString, Name, CombineMessages, BatchSize);
+            return HashCode.Combine(ConnectionString, Name, RoutingKey, CombineMessages, BatchSize);
         }
 
         public IDictionary<string, object> ToDictionary()
@@ -110,6 +135,7 @@ namespace CluedIn.Connector.AzureEventHub
             return new Dictionary<string, object> {
                 { AzureEventHubConstants.KeyName.ConnectionString, ConnectionString },
                 { AzureEventHubConstants.KeyName.Name, Name },
+                { AzureEventHubConstants.KeyName.RoutingKey, RoutingKey },
                 { AzureEventHubConstants.KeyName.CombineMessages, CombineMessages },
                 { AzureEventHubConstants.KeyName.BatchSize, BatchSize }
             };
